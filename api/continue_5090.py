@@ -5,8 +5,18 @@ import urllib.error
 from email.utils import parsedate_to_datetime
 import time
 import uuid
+from urllib.parse import urlsplit
+from dotenv import dotenv_values
 
-from pilot_5090 import request_json
+from pilot_5090 import request_json, ROOT
+
+
+def endpoint(profile):
+    current=dotenv_values(ROOT/'.env',interpolate=False).get('QWEN_5090_BASE_URL') or profile['base_url']
+    url=urlsplit(current)
+    if url.scheme!='https' or not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("Invalid HTTPS deployment URL")
+    return current.rstrip('/')
 
 
 def wire_request(model, messages, maximum, temperature, top_p, seed):
@@ -19,7 +29,7 @@ def ready(profile):
     delay = 5
     while True:
         try:
-            models = request_json(profile['base_url']+'/models',key)
+            models = request_json(endpoint(profile)+'/models',key)
             break
         except urllib.error.HTTPError as exc:
             if exc.code not in (408, 425, 429) and exc.code < 500:
@@ -55,7 +65,9 @@ def chat(profile, client, system, user, *, maximum, stage, seed, temperature, ph
                   request=payload,prompt_hash=digest([system,user]),raw_response=None)
     start = time.monotonic()
     try:
-        raw = request_json(profile['base_url']+'/chat/completions',os.environ[profile['api_key_env']],payload)
+        base_url=endpoint(profile)
+        record['serving_url']=base_url
+        raw = request_json(base_url+'/chat/completions',os.environ[profile['api_key_env']],payload)
         record['raw_response'] = raw
         if raw.get('model') not in (profile['model'],profile['model']+'@main'):
             raise ValueError('Unexpected served model')
@@ -68,6 +80,8 @@ def chat(profile, client, system, user, *, maximum, stage, seed, temperature, ph
         source = 'server_reported' if 'completion_tokens' in reported else 'local_tokenizer_visible_output'
         usage = dict(reported,prompt_tokens=reported.get('prompt_tokens',prompt),completion_tokens=output,
                      deployment='rtx5090',usage_status=source)
+        if base_url!=profile['base_url']:
+            usage['serving_url']=base_url
         event.update(prompt_tokens=usage['prompt_tokens'],generated_tokens=output,status='ok',usage_status=source,
                      reasoning_tokens=(reported.get('completion_tokens_details') or {}).get('reasoning_tokens') or 0)
         record.update(effective_usage=usage,finish_reason=choice.get('finish_reason'))

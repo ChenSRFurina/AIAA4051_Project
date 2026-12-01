@@ -195,7 +195,7 @@ def resume_calls(active, calls, predictions, prior_seconds, *, offline=False, mi
         return response["choices"][0]["message"]["content"], dict(
             row.get("effective_usage") or response["usage"], call_id=row["call_id"], finish_reason=row["finish_reason"])
 
-    def qa(client, item, skill, **options):
+    def attempt_qa(client, item, skill, **options):
         file = (Path(options["out_dir"]) / "predictions" / item["id"] / "result.json").relative_to(active)
         old = predictions.get(file)
         if old is None and index >= len(calls):
@@ -219,12 +219,37 @@ def resume_calls(active, calls, predictions, prior_seconds, *, offline=False, mi
             raise RuntimeError(f"Rebuilt QA observation differs from saved result: {file}")
         return row
 
+    def qa(client,item,skill,**options):
+        delay=30
+        while True:
+            try:
+                return attempt_qa(client,item,skill,**options)
+            except evaluation.InfrastructureError:
+                if not migration or options["split"]!="test":
+                    raise
+                # Preserve a failed infrastructure transaction before the frozen test
+                # worker re-evaluates its unresolved row. All attempts stay charged.
+                folder=Path(options["out_dir"])/"predictions"/item["id"]
+                incident=read(folder/"result.json")
+                transient=("HTTP Error 429","HTTP Error 5","HTTP Error 408","URLError:",
+                           "TimeoutError:","RemoteDisconnected:","IncompleteRead:","ConnectionResetError:")
+                if not all(any(s in a.get("error","") for s in transient) for a in incident["attempts"]):
+                    raise
+                write(folder/"infrastructure"/f"attempt-{len(client.budget.events)}.json",incident)
+                if index>=len(calls):
+                    print(f"Gateway interrupted {item['id']}; retaining charges and waiting {delay}s",flush=True)
+                    time.sleep(delay)
+                    delay=min(300,delay*2)
+
     with ExitStack() as stack:
         if migration:
             save=evaluation.write_json
             def write_prediction(path, value):
                 if path.name=="result.json" and any(a.get("usage",{}).get("deployment")=="rtx5090" for a in value["attempts"]):
                     value["generation_config"]["model"]=migration.copy()
+                    used=value["attempts"][-1].get("usage",{}).get("serving_url")
+                    if used:
+                        value["generation_config"]["model"]["base_url"]=used
                 return save(path,value)
             stack.enter_context(patch.object(evaluation,"write_json",write_prediction))
         stack.enter_context(patch.object(transport.ChatClient, "chat", chat))
