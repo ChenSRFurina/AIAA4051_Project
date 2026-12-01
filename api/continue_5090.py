@@ -1,0 +1,64 @@
+"""Transport for the remaining QA observations after the explicitly recorded deployment change."""
+import os
+import time
+import uuid
+
+from pilot_5090 import request_json
+
+
+def wire_request(model, messages, maximum, temperature, top_p, seed):
+    return dict(model=model, messages=messages, max_tokens=maximum, temperature=temperature,
+                top_p=top_p, seed=seed, stream=False)
+
+
+def ready(profile):
+    key = os.environ[profile['api_key_env']]
+    models = request_json(profile['base_url']+'/models',key)
+    if profile['model'] not in [m['id'] for m in models['data']]:
+        raise RuntimeError('Expected 5090 model missing')
+
+
+def chat(profile, client, system, user, *, maximum, stage, seed, temperature, phase):
+    from baseline.client import ModelError
+    from baseline.io import append_jsonl, digest
+    if stage != 'qa' or phase not in ('dev','test'):
+        raise ValueError('5090 continuation is limited to the remaining dev/test QA')
+    payload = wire_request(profile['model'],[{'role':'system','content':system},{'role':'user','content':user}],
+                           maximum,temperature,client.config['top_p'],seed)
+    prompt = client.counter.count(system) + client.counter.count(user)
+    if prompt + maximum + client.config['model']['context_safety_tokens'] > profile['context_window']:
+        raise ValueError('Frozen QA exceeds 5090 context')
+    client.budget.preflight(maximum)
+    cid = uuid.uuid4().hex
+    event = dict(call_id=cid,stage=stage,phase=phase,calls=1,physical_calls=1,shared=False,
+                 deployment='rtx5090',prompt_tokens=prompt,generated_tokens=maximum,reasoning_tokens=0,
+                 status='error',usage_status='reserved_conservative')
+    record = dict(call_id=cid, stage=stage, phase=phase, backend='api',demo=False, deployment='rtx5090',
+                  request=payload,prompt_hash=digest([system,user]),raw_response=None)
+    start = time.monotonic()
+    try:
+        raw = request_json(profile['base_url']+'/chat/completions',os.environ[profile['api_key_env']],payload)
+        record['raw_response'] = raw
+        if raw.get('model') not in (profile['model'],profile['model']+'@main'):
+            raise ValueError('Unexpected served model')
+        choice = raw['choices'][0]
+        answer = choice['message']['content']
+        reported = raw.get('usage') or {}
+        output = reported.get('completion_tokens', client.counter.count(answer))
+        if not isinstance(output,int) or not 0 <= output <= maximum:
+            raise ValueError('Completion exceeds generation cap')
+        source = 'server_reported' if 'completion_tokens' in reported else 'local_tokenizer_visible_output'
+        usage = dict(reported,prompt_tokens=reported.get('prompt_tokens',prompt),completion_tokens=output,
+                     deployment='rtx5090',usage_status=source)
+        event.update(prompt_tokens=usage['prompt_tokens'],generated_tokens=output,status='ok',usage_status=source,
+                     reasoning_tokens=(reported.get('completion_tokens_details') or {}).get('reasoning_tokens') or 0)
+        record.update(effective_usage=usage,finish_reason=choice.get('finish_reason'))
+        return answer,dict(usage,call_id=cid,finish_reason=record['finish_reason'])
+    except Exception as exc:
+        record['error']=f'{type(exc).__name__}: {exc}'
+        raise ModelError(record['error']) from None
+    finally:
+        event['wall_seconds']=time.monotonic()-start
+        record['accounting']=event
+        append_jsonl(client.log_path,record)
+        client.budget.finish(event,maximum)

@@ -2,6 +2,18 @@
 
 本项目复现课程规模的 GraphSkillEvo，并研究成功与失败对照反馈能否改善图结构技能。模型负责回答问题和生成技能文档，代码负责评分、选优和经验记忆，不训练模型权重。
 
+## 原方案全量运行入口 · 团队 Qwen 服务
+
+12 月 1 日切换部署后，新测速入口为 `python api/pilot_5090.py`（`qwen3.5` 环境）。RTX 5090 的 HTTPS 地址由本机 .env 的 `QWEN_5090_BASE_URL` 提供（含 /v1），8,192-token 配置保存在 `api/configs/qwen5090.json`，密钥从本机 `.env` 的 `5090_QWEN_API_KEY` 读取。八个固定 HotpotQA dev 用例与旧服务逐题对照，报告输出到 `results/qwen5090_pilot/index.html`。本次运行的 migration_5090.json 记录 C2c 第三轮切换位置。Resume-Team-Qwen.cmd 会按该记录续跑，历史调用按原响应重放，新请求发送至 5090。最终候选技能与全部剩余题目已用固定分词器检查；统一保留原 2,048-token 输出上限和 512-token 余量。新网关未返回 usage 时，账本会标记本地估算。
+
+在项目根目录的 PowerShell 运行 `.\Resume-Team-Qwen.cmd`，也可直接双击该文件。脚本会使用本机的 `qwen3.5` 环境，续跑同一个实验目录。用 `.\Resume-Team-Qwen.cmd --status` 查看进度，用 `.\Resume-Team-Qwen.cmd --verify-only` 离线校验暂停的开发阶段。按 Ctrl+C 可暂停，然后用同一命令继续。
+
+续跑时，已完成的方法和测试题会被核对。中途暂停的开发阶段会先逐条重放本地已保存的响应，核对提示、采样参数、调用 ID、回答和原始耗时，再向团队服务发出缺失请求。部分结果保存在运行目录的 `recovery/`，首次手动暂停的备份在 `checkpoints/`。网络不通时，脚本每 30 秒重新检查模型列表，鉴权失败会退出。测试完成后，报告在 `results/team_qwen_original_20261130/index.html`。
+
+在 Windows 的 `qwen3.5` 环境中，从仓库根目录运行 `python api/run_team.py`。当前默认模型是团队私网服务的 `qwen3.5-9b`。这个入口重新运行 SearchQA 100/30/50、课程 HotpotQA 300/150/1000 的 N、I、B、C、C2b、C2c，使用固定训练协议和原先本机实验的提示模板。每个数据集先冻结全部方法，再做 test。已运行过的固定 test 用于同一划分的复现。
+
+项目根目录的私有 `.env` 提供 `OPENAI_BASE_URL`、`OPENAI_API_KEY`。校园 WLAN 与代理虚拟网卡同时启用时，项目支持用 `PROJECT5_API_SOURCE_IP` 指定本机校园 IPv4。默认按阶段串行运行，以减少团队服务中的排队时间。11 月 30 日的首批四个独立任务曾并行启动，其余阶段串行。查看进展用 `python api/report_full.py`；两套数据完成后，同一命令会生成新旧模型逐题对照的 HTML 和 JSON。默认输出目录为 `api/runs/team-qwen-original-20261130/`。另一次独立运行用 `--output` 指定新目录，查看时对应使用 `--run`。
+
 ## 最终课程结果 · 2026-11-25
 
 [中文 HTML 总览](results/final_project/index.html) · [六页英文报告](results/final_project/report.pdf) · [逐题与逐轮附录](results/final_project/appendix.html) · [离线演示](results/final_project/demo.html) · [复现指南](results/final_project/README.md)
