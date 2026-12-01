@@ -4,6 +4,8 @@
 
 ## 原方案全量运行入口 · 团队 Qwen 服务
 
+5090 单并发网关于 12 月 1 日用同一批 8 道 dev 题做了三轮交错测速。单路成功 24/24，每批中位耗时 40.94 秒；双路成功 6/24，四路成功 4/24，其余请求均返回 HTTP 429。运行 `python api/benchmark_5090_concurrency.py` 可在正式队列暂停时重新测量。后续固定测试按已测稳定并发数调度，当前为 1。遇到限流会等候 Retry-After 再进行下一次尝试。
+
 12 月 1 日切换部署后，新测速入口为 `python api/pilot_5090.py`（`qwen3.5` 环境）。RTX 5090 的 HTTPS 地址由本机 .env 的 `QWEN_5090_BASE_URL` 提供（含 /v1），8,192-token 配置保存在 `api/configs/qwen5090.json`，密钥从本机 `.env` 的 `5090_QWEN_API_KEY` 读取。八个固定 HotpotQA dev 用例与旧服务逐题对照，报告输出到 `results/qwen5090_pilot/index.html`。本次运行的 migration_5090.json 记录 C2c 第三轮切换位置。Resume-Team-Qwen.cmd 会按该记录续跑，历史调用按原响应重放，新请求发送至 5090。最终候选技能与全部剩余题目已用固定分词器检查；统一保留原 2,048-token 输出上限和 512-token 余量。新网关未返回 usage 时，账本会标记本地估算。
 
 在项目根目录的 PowerShell 运行 `.\Resume-Team-Qwen.cmd`，也可直接双击该文件。脚本会使用本机的 `qwen3.5` 环境，续跑同一个实验目录。用 `.\Resume-Team-Qwen.cmd --status` 查看进度，用 `.\Resume-Team-Qwen.cmd --verify-only` 离线校验暂停的开发阶段。按 Ctrl+C 可暂停，然后用同一命令继续。

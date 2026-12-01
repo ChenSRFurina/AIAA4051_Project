@@ -2,6 +2,7 @@
 import os
 import http.client
 import urllib.error
+from email.utils import parsedate_to_datetime
 import time
 import uuid
 
@@ -42,6 +43,9 @@ def chat(profile, client, system, user, *, maximum, stage, seed, temperature, ph
     prompt = client.counter.count(system) + client.counter.count(user)
     if prompt + maximum + client.config['model']['context_safety_tokens'] > profile['context_window']:
         raise ValueError('Frozen QA exceeds 5090 context')
+    delay = getattr(client,'_retry_not_before',0.0)-time.monotonic()
+    if delay>0:
+        time.sleep(delay)
     client.budget.preflight(maximum)
     cid = uuid.uuid4().hex
     event = dict(call_id=cid,stage=stage,phase=phase,calls=1,physical_calls=1,shared=False,
@@ -69,6 +73,16 @@ def chat(profile, client, system, user, *, maximum, stage, seed, temperature, ph
         record.update(effective_usage=usage,finish_reason=choice.get('finish_reason'))
         return answer,dict(usage,call_id=cid,finish_reason=record['finish_reason'])
     except Exception as exc:
+        if isinstance(exc,urllib.error.HTTPError) and exc.code==429:
+            retry=(exc.headers or {}).get('Retry-After','')
+            try:
+                delay=float(retry)
+            except ValueError:
+                try:
+                    delay=parsedate_to_datetime(retry).timestamp()-time.time()
+                except (TypeError,ValueError,OverflowError):
+                    delay=15
+            client._retry_not_before=time.monotonic()+max(1,delay)
         record['error']=f'{type(exc).__name__}: {exc}'
         raise ModelError(record['error']) from None
     finally:
