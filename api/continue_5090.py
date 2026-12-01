@@ -1,5 +1,7 @@
 """Transport for the remaining QA observations after the explicitly recorded deployment change."""
 import os
+import http.client
+import urllib.error
 import time
 import uuid
 
@@ -13,7 +15,19 @@ def wire_request(model, messages, maximum, temperature, top_p, seed):
 
 def ready(profile):
     key = os.environ[profile['api_key_env']]
-    models = request_json(profile['base_url']+'/models',key)
+    delay = 5
+    while True:
+        try:
+            models = request_json(profile['base_url']+'/models',key)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (408, 425, 429) and exc.code < 500:
+                raise
+        except (OSError,http.client.HTTPException):
+            pass
+        print(f'5090 gateway temporarily unavailable; checking /models again in {delay}s',flush=True)
+        time.sleep(delay)
+        delay=min(60,delay*2)
     if profile['model'] not in [m['id'] for m in models['data']]:
         raise RuntimeError('Expected 5090 model missing')
 
